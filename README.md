@@ -17,7 +17,7 @@ Grafana with HTTP and business metrics.
 |---|---|
 | Repository | https://github.com/RohanRanjan250/Devops-project |
 | Green pipeline run | https://github.com/RohanRanjan250/Devops-project/actions/runs/46066427242 |
-| Presentation | [docs/ClinicFlow-presentation.pptx](docs/ClinicFlow-presentation.pptx) |
+| Presentation | [slides (.pptx)](Presentation%20and%20Video/ClinicFlow-presentation.pptx) · [video walkthrough (.mov)](Presentation%20and%20Video/ClinicFlow-presentation-video.mov) |
 | Images (GHCR) | `ghcr.io/rohanranjan250/clinicflow-backend`, `ghcr.io/rohanranjan250/clinicflow-frontend` (tag = commit SHA) |
 
 ![ClinicFlow dashboard](docs/screenshots/03-app-dashboard.png)
@@ -66,7 +66,8 @@ gitops/             Argo CD Application (deploys the chart from this repo)
 monitoring/         kube-prometheus-stack values
 scripts/            cluster bootstrap, load test, demo data seeding
 troubleshooting/    deliberately broken manifests (lab)
-docs/               presentation deck, screenshots for every module below
+Presentation and Video/  presentation deck and video
+docs/screenshots/   evidence for every module below
 ```
 
 ---
