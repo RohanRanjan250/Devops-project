@@ -5,7 +5,10 @@ metadata:
   labels: {{- include "clinicflow.labels" . | nindent 4 }}
     app: backend
 spec:
+  {{- if not .Values.hpa.enabled }}
+  # with the HPA on, it owns the replica count (otherwise Argo CD / helm would reset it)
   replicas: {{ .Values.backend.replicas }}
+  {{- end }}
   selector:
     matchLabels: {app: backend}
   template:
