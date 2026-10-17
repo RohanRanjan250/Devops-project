@@ -92,7 +92,47 @@ jobs:
           docker push $BACKEND_IMAGE:${{ github.sha }}
           docker push $FRONTEND_IMAGE:${{ github.sha }}
 
-  # ---------- deploy: only when a cluster kubeconfig secret is configured ----------
+  # ---------- release (GitOps): record the new SHA in Git, Argo CD deploys it ----------
+  release:
+    name: Release image tags (GitOps)
+    needs: build-scan-push
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Skip if main already has a newer commit
+        id: check
+        run: |
+          # release commits are ignored; any other newer commit releases itself in its own run
+          LATEST=$(git log -1 --format=%H --invert-grep --grep='^Release [0-9a-f]\{7\}' HEAD)
+          if [ "$LATEST" != "$GITHUB_SHA" ]; then
+            echo "main moved on to $LATEST - not releasing the older $GITHUB_SHA"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Write the SHA into helm/clinicflow/values-release.yaml
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          sed -i -E "s/^(\s+tag:).*/\1 ${GITHUB_SHA}/" helm/clinicflow/values-release.yaml
+          cat helm/clinicflow/values-release.yaml
+      - name: Commit and push
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add helm/clinicflow/values-release.yaml
+          if git diff --cached --quiet; then echo "already released"; exit 0; fi
+          git commit -m "Release ${GITHUB_SHA::7} [skip ci]"
+          git push origin HEAD:main
+
+  # ---------- deploy (push-based): only when a cluster kubeconfig secret is configured ----------
   deploy:
     name: Deploy with Helm
     needs: build-scan-push

@@ -1,0 +1,7 @@
+# Image tags currently released. CI rewrites this file after a green
+# build/scan/push and commits it; Argo CD watches it and rolls the cluster forward.
+# Don't edit by hand (except to roll back: set an older SHA and commit).
+backend:
+  tag: 71c78d898652aaa4f951eef8d5103d892a1d4ce9
+frontend:
+  tag: 71c78d898652aaa4f951eef8d5103d892a1d4ce9
