@@ -2,6 +2,6 @@
 # build/scan/push and commits it; Argo CD watches it and rolls the cluster forward.
 # Don't edit by hand (except to roll back: set an older SHA and commit).
 backend:
-  tag: d8193d6a96b099bf5dfe22819b627690cb434b9a
+  tag: c52d21448836f36f81316182bfae4b03274f0825
 frontend:
-  tag: d8193d6a96b099bf5dfe22819b627690cb434b9a
+  tag: c52d21448836f36f81316182bfae4b03274f0825
