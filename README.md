@@ -13,6 +13,12 @@ Actions CI/CD with a Trivy security gate → images in GHCR → GitOps release w
 Terraform for AWS (VPC + EKS) → Kubernetes via Helm (Ingress, HPA, probes, PVC) → Prometheus +
 Grafana with HTTP and business metrics.
 
+| | |
+|---|---|
+| Repository | https://github.com/RohanRanjan250/Devops-project |
+| Green pipeline run | https://github.com/RohanRanjan250/Devops-project/actions/runs/46066427242 |
+| Images (GHCR) | `ghcr.io/rohanranjan250/clinicflow-backend`, `ghcr.io/rohanranjan250/clinicflow-frontend` (tag = commit SHA) |
+
 ![ClinicFlow dashboard](docs/screenshots/03-app-dashboard.png)
 
 ---
@@ -202,6 +208,8 @@ terraform destroy          # when done - NAT gateway + nodes cost money
 removed all 59. The full run, with the app deployed on EKS, is under
 [Running on AWS](#running-on-aws-eks-in-sydney) below.
 
+![terraform plan](docs/screenshots/09-terraform-plan.png)
+
 ![terraform apply](docs/screenshots/19-terraform-apply-aws.png)
 
 ## M8 — Kubernetes + Helm
@@ -286,17 +294,30 @@ the backend listens on 8000. Fixing both gives 6 endpoints and `/health` = UP.
 
 ## M10 — Live demo: commit → pipeline → deployment update
 
-The step-by-step script for the presentation is in **[docs/DEMO.md](docs/DEMO.md)**. In short:
-
 ```text
 edit code ── git push ──> Actions: test → build → Trivy → push :<sha> → release commit
                                                                           │
    browser header shows "build <sha>"  <── rolling update  <── Argo CD sees the commit (≤30 s)
 ```
 
-The header of the app shows the commit SHA of the backend that is serving it (`/api/version`,
-set from the image tag by the chart). After a push, the badge changes to the new SHA without
-any manual `helm` or `kubectl` command, and the rolling update keeps the app up while it happens.
+1. Bring the cluster up with `scripts/cluster-up.sh` and open the app, Argo CD and the Actions tab.
+2. Make a visible change (for example the subtitle in `frontend/src/main.jsx`), commit and push to `main`.
+3. Actions runs `test` → `build-scan-push` → `release`. The release job pushes a
+   `Release <sha> [skip ci]` commit that sets the new image SHA in `values-release.yaml`.
+4. Argo CD goes `OutOfSync` → `Synced / Healthy`, and `kubectl -n clinicflow get pods -w` shows the
+   rolling update (new pods Ready before the old ones stop).
+5. Refresh the app: the **build** badge in the header now shows the new SHA, along with the change.
+
+The badge comes from `/api/version`, which the chart sets from the image tag, so it always shows
+which commit is serving the page. There is no manual `helm` or `kubectl` step anywhere in the loop.
+The M5 screenshot shows a run of this loop, with the release job, and the EKS screenshots show
+Argo CD deploying that release.
+
+Extra GitOps behaviour that can be shown live:
+- **Self-heal:** `kubectl -n clinicflow scale deploy frontend --replicas=5`. Argo CD puts it back to 2.
+- **Rollback:** put an older SHA in `helm/clinicflow/values-release.yaml` and push. Argo CD rolls back.
+- **HPA:** `URL=http://clinicflow.local:8089 scripts/load-test.sh 8 120`, then `kubectl get hpa -n clinicflow -w`.
+- **Troubleshooting:** apply `troubleshooting/broken-service.yaml`, find the missing endpoints, fix it.
 
 ---
 
