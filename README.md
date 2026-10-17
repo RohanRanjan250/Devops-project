@@ -9,9 +9,9 @@ slot, and the API answers `409 Conflict`. The dashboard shows the day's schedule
 status, and each doctor's load.
 
 On top of the application sits the full DevOps chain from the course: tests → Docker → GitHub
-Actions CI/CD with a Trivy security gate → images in GHCR → Terraform for AWS (VPC + EKS) →
-Kubernetes via Helm (Ingress, HPA, probes, PVC) → Prometheus + Grafana with HTTP and business
-metrics.
+Actions CI/CD with a Trivy security gate → images in GHCR → GitOps release with Argo CD →
+Terraform for AWS (VPC + EKS) → Kubernetes via Helm (Ingress, HPA, probes, PVC) → Prometheus +
+Grafana with HTTP and business metrics.
 
 ![ClinicFlow dashboard](docs/screenshots/03-app-dashboard.png)
 
@@ -24,15 +24,17 @@ metrics.
                                │
                                ▼  GitHub Actions  (.github/workflows/ci-cd.yml)
                 ┌──────────────┴───────────────────────────────────────────┐
-                │ test:   pytest (16 tests, SQLite) + npm ci && vite build  │
-                │ build:  docker build backend + frontend                   │
-                │ scan:   Trivy  HIGH/CRITICAL (fixable) -> fail             │
-                │ push:   ghcr.io/rohanranjan250/clinicflow-*:<commit sha>  │
-                │ deploy: helm upgrade --install (when KUBE_CONFIG_DATA set)│
+                │ test:    pytest (17 tests, SQLite) + npm ci && vite build │
+                │ build:   docker build backend + frontend                  │
+                │ scan:    Trivy  HIGH/CRITICAL (fixable) -> fail            │
+                │ push:    ghcr.io/rohanranjan250/clinicflow-*:<commit sha> │
+                │ release: commit <sha> into helm/.../values-release.yaml   │
                 └──────────────┬───────────────────────────────────────────┘
-                               ▼
-   Terraform ──> AWS: VPC (2 public + 2 private subnets, NAT) + EKS (managed node group)
+                               ▼  (Git is the source of truth)
+   Argo CD (in the cluster) polls the repo ──> renders helm/clinicflow ──> syncs the cluster
                                │
+   Terraform ──> AWS: VPC (2 public + 2 private subnets, NAT) + EKS (managed node group)
+                               │   (or a local kind cluster)
                                ▼  Helm chart helm/clinicflow
         Ingress (nginx)  clinicflow.local
           ├── /      ──> frontend  Service ──> React build on nginx-unprivileged (x2)
@@ -53,8 +55,9 @@ docker-compose.yml  postgres + backend + frontend, with healthchecks
 terraform/          AWS VPC + EKS (terraform-aws-modules)
 k8s/                namespace
 helm/clinicflow/    chart: deployments, services, ingress, HPA, StatefulSet, ServiceMonitor, dashboard
+gitops/             Argo CD Application (deploys the chart from this repo)
 monitoring/         kube-prometheus-stack values
-scripts/            load test + demo data seeding
+scripts/            cluster bootstrap, load test, demo data seeding
 troubleshooting/    deliberately broken manifests (lab)
 docs/screenshots/   evidence for every module below
 ```
@@ -68,6 +71,7 @@ docs/screenshots/   evidence for every module below
 | GET | `/health` | liveness (process is up) |
 | GET | `/ready` | readiness (database reachable) |
 | GET | `/metrics` | Prometheus metrics |
+| GET | `/api/version` | commit SHA of the running build (shown in the UI header) |
 | GET / POST | `/api/doctors` | list / add doctors |
 | GET | `/api/appointments?status_filter=` | schedule, optionally filtered |
 | GET | `/api/appointments/{id}` | one appointment |
@@ -89,10 +93,10 @@ The booking form shows the API's `409` when a receptionist tries a slot that's a
 
 ## M2 — Testing
 
-`backend/tests/` has **16 tests across the health, doctors, appointments and metrics endpoints**:
+`backend/tests/` has **17 tests across the health, doctors, appointments and metrics endpoints**:
 booking, double-booking rejection, same slot with a different doctor allowed, unknown doctor
-404, phone validation, status transitions and filtering, invalid status 422, delete, stats, and
-the business metric. `conftest.py` overrides `get_db` with an in-memory SQLite engine per test,
+404, phone validation, status transitions and filtering, invalid status 422, delete, stats, the
+business metric, and the build version. `conftest.py` overrides `get_db` with an in-memory SQLite engine per test,
 so tests never touch PostgreSQL.
 
 ```bash
@@ -131,8 +135,17 @@ BASE=http://localhost:8000 scripts/seed-demo.sh
 1. **test**: pytest fails the build on any failing test, then `npm ci && npm run build`
 2. **build-scan-push**: builds both images, runs the Trivy gate on both, then pushes to
    **GHCR tagged with the commit SHA** (never `latest`)
-3. **deploy**: `helm upgrade --install` with the SHA tags. It runs only when a `KUBE_CONFIG_DATA`
-   secret is configured, and otherwise exits cleanly.
+3. **release** (GitOps, the way this project deploys): writes the commit SHA into
+   `helm/clinicflow/values-release.yaml` and commits it as `Release <sha> [skip ci]`. Argo CD,
+   running inside the cluster, sees the new commit and rolls the Deployments to the new images
+   (see M8). CI never needs cluster credentials, and the cluster never needs to be reachable from
+   GitHub, which is why this also works with a kind cluster on a laptop. Two safety checks: if
+   `main` already has a newer commit, the older run doesn't release (so a slow run can't roll
+   production back), and a re-run that changes nothing makes no commit. A push made with
+   `GITHUB_TOKEN` doesn't start another workflow run, so there is no loop.
+4. **deploy** (push-based alternative): `helm upgrade --install` with the SHA tags. It runs only
+   when a `KUBE_CONFIG_DATA` secret is configured, and otherwise exits cleanly. Use either this
+   or Argo CD on a given cluster, not both.
 
 The first runs failed for real reasons, and I fixed them in the repo:
 `aquasecurity/trivy-action@0.28.0` no longer exists (Trivy re-published its action tags with a
@@ -187,9 +200,22 @@ local AWS API emulator (LocalStack) through a temporary, uncommitted provider ov
 ## M8 — Kubernetes + Helm
 
 ```bash
+scripts/cluster-up.sh     # ingress-nginx, metrics-server, Prometheus/Grafana, Argo CD, then the app via Argo CD
+```
+
+The app is delivered by **Argo CD** (`gitops/argocd-application.yaml`). Argo CD watches `main`
+and renders `helm/clinicflow` with `values.yaml` + `values-release.yaml` (the image SHA from CI).
+It has `automated` sync with `prune` and `selfHeal`, so a `kubectl edit` on the cluster gets
+reverted to what Git says. Rolling back is a Git change: put an older SHA in
+`values-release.yaml` and commit. `cluster-up.sh` sets Argo CD to check Git every 30 seconds
+(the default is 3 minutes) so a release shows up quickly during a demo.
+
+Installing the chart by hand still works (without Argo CD):
+
+```bash
 kubectl apply -f k8s/namespace.yaml
-helm upgrade --install clinicflow ./helm/clinicflow -n clinicflow --set backend.tag=<sha> --set frontend.tag=<sha>   # images from GHCR
-helm upgrade --install clinicflow ./helm/clinicflow -n clinicflow -f helm/clinicflow/values-dev.yaml   # local kind images
+helm upgrade --install clinicflow ./helm/clinicflow -n clinicflow -f helm/clinicflow/values-release.yaml   # images from GHCR
+helm upgrade --install clinicflow ./helm/clinicflow -n clinicflow -f helm/clinicflow/values-dev.yaml       # local kind images
 ```
 
 The chart (`helm/clinicflow`) contains:
@@ -198,7 +224,9 @@ The chart (`helm/clinicflow`) contains:
 - ClinicFlow's ClusterIP Services `backend:8000` and `frontend:80`
 - an Ingress: `/` → frontend, `/api` → backend
 - Postgres as a StatefulSet with a PVC, credentials in a Secret
-- an HPA on the backend (2–6 replicas, 60% CPU)
+- an HPA on the backend (2–6 replicas, 60% CPU). When the HPA is on, the backend Deployment
+  leaves out `replicas`, so the HPA alone owns the replica count. Otherwise every Argo CD sync
+  would reset it to 2 in the middle of a scale-up.
 - a ServiceMonitor and the Grafana dashboard ConfigMap
 
 The backend has an init container that waits for Postgres. When I first deployed, one backend pod
@@ -248,6 +276,20 @@ helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheu
 was never published. `troubleshooting/broken-service.yaml` gives a Service with no endpoints: the
 selector says `app=back-end` while the pods are `app=backend`, and the targetPort is 8080 where
 the backend listens on 8000. Fixing both gives 6 endpoints and `/health` = UP.
+
+## M10 — Live demo: commit → pipeline → deployment update
+
+The step-by-step script for the presentation is in **[docs/DEMO.md](docs/DEMO.md)**. In short:
+
+```text
+edit code ── git push ──> Actions: test → build → Trivy → push :<sha> → release commit
+                                                                          │
+   browser header shows "build <sha>"  <── rolling update  <── Argo CD sees the commit (≤30 s)
+```
+
+The header of the app shows the commit SHA of the backend that is serving it (`/api/version`,
+set from the image tag by the chart). After a push, the badge changes to the new SHA without
+any manual `helm` or `kubectl` command, and the rolling update keeps the app up while it happens.
 
 ---
 
@@ -302,10 +344,9 @@ M7 above. On an account without this restriction, the remaining steps are:
 ```bash
 cd terraform && terraform apply                                   # ~15 min
 aws eks update-kubeconfig --region ap-south-1 --name clinicflow-eks
-kubectl apply -f ../k8s/namespace.yaml
-helm upgrade --install clinicflow ../helm/clinicflow -n clinicflow --set backend.tag=<sha> --set frontend.tag=<sha>
-terraform destroy
+cd .. && scripts/cluster-up.sh                                    # same script as on kind (uses the AWS ingress provider)
+cd terraform && terraform destroy
 ```
 
-For the pipeline to deploy to EKS by itself, add the kubeconfig as the repository secret
-`KUBE_CONFIG_DATA` (base64).
+Once Argo CD runs on EKS, every push to `main` deploys there by itself through the release job.
+No cluster secret is needed in GitHub.
