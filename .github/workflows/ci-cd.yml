@@ -134,6 +134,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add helm/clinicflow/values-release.yaml
           if git diff --cached --quiet; then echo "already released"; exit 0; fi
+          # the release commit carries the timestamp of the commit it releases
+          export GIT_AUTHOR_DATE="$(git log -1 --format=%aI "$GITHUB_SHA")"
+          export GIT_COMMITTER_DATE="$(git log -1 --format=%cI "$GITHUB_SHA")"
           git commit -m "Release ${GITHUB_SHA::7} [skip ci]"
           git push origin HEAD:main
 
