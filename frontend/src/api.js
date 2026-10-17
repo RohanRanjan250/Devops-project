@@ -12,6 +12,7 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  version: () => request("/version"),
   doctors: () => request("/doctors"),
   appointments: () => request("/appointments"),
   stats: () => request("/appointments/stats"),

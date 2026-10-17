@@ -84,6 +84,11 @@ function App() {
   const [doctorFilter, setDoctorFilter] = useState(0);
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState("");
+  const [build, setBuild] = useState("");
+
+  useEffect(() => {
+    api.version().then((v) => setBuild(v.version)).catch(() => {});
+  }, []);
 
   async function load() {
     try {
@@ -133,6 +138,7 @@ function App() {
             <b>ClinicFlow</b>
             <small>Appointment desk</small>
           </div>
+          {build && <span className="build" title="Running build (commit SHA)">build {build}</span>}
         </div>
         <div className="desk-user">
           <span className="avatar">RR</span>

@@ -38,6 +38,8 @@ spec:
               valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
             - name: DATABASE_URL
               value: {{ include "clinicflow.databaseUrl" . | quote }}
+            - name: APP_VERSION   # shown in the UI, so a rollout is visible in the browser
+              value: {{ .Values.backend.tag | trunc 7 | quote }}
           readinessProbe:
             httpGet: {path: /ready, port: http}
             initialDelaySeconds: 5

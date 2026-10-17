@@ -8,6 +8,13 @@ def test_ready_checks_database(client):
     assert client.get("/ready").json() == {"status": "READY"}
 
 
+def test_version_reports_running_build(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "app_version", "abc1234")
+    assert client.get("/api/version").json() == {"version": "abc1234"}
+
+
 def test_metrics_endpoint_is_prometheus_format(client):
     client.get("/health")
     body = client.get("/metrics").text

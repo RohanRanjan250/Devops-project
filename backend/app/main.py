@@ -86,6 +86,12 @@ def ready(db: Session = Depends(get_db)):
     return {"status": "READY"}
 
 
+@app.get("/api/version")
+def version():
+    # APP_VERSION is set by the Helm chart to the commit SHA of the running image
+    return {"version": settings.app_version}
+
+
 # ---------- doctors ----------
 
 @app.get("/api/doctors", response_model=list[DoctorOut])
