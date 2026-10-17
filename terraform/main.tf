@@ -46,12 +46,28 @@ module "eks" {
   cluster_endpoint_public_access           = true
   enable_cluster_creator_admin_permissions = true
 
+  cluster_addons = {
+    coredns    = {}
+    kube-proxy = {}
+    vpc-cni    = { before_compute = true }
+    # PersistentVolumes for the Postgres StatefulSet. EKS has no default StorageClass any more,
+    # so the add-on creates one (gp3, marked default).
+    aws-ebs-csi-driver = {
+      configuration_values = jsonencode({ defaultStorageClass = { enabled = true } })
+    }
+  }
+
   eks_managed_node_groups = {
     general = {
+      ami_type       = "AL2023_x86_64_STANDARD" # Amazon Linux 2 images don't exist for EKS >= 1.33
       instance_types = var.node_instance_types
-      min_size       = var.node_min_size
-      desired_size   = var.node_desired_size
-      max_size       = var.node_max_size
+      # the EBS CSI driver runs on the nodes and uses their role to create volumes
+      iam_role_additional_policies = {
+        ebs_csi = "arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
+      }
+      min_size     = var.node_min_size
+      desired_size = var.node_desired_size
+      max_size     = var.node_max_size
       labels = {
         workload = "clinicflow"
       }
