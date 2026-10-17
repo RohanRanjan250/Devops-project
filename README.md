@@ -134,7 +134,8 @@ BASE=http://localhost:8000 scripts/seed-demo.sh
 `.github/workflows/ci-cd.yml` runs on every push to `main` (and on PRs):
 1. **test**: pytest fails the build on any failing test, then `npm ci && npm run build`
 2. **build-scan-push**: builds both images, runs the Trivy gate on both, then pushes to
-   **GHCR tagged with the commit SHA** (never `latest`)
+   **GHCR tagged with the commit SHA** (never `latest`). Images are published for amd64 (the
+   EKS `t3` nodes) and arm64 (kind on an Apple-silicon Mac) with `docker buildx`.
 3. **release** (GitOps, the way this project deploys): writes the commit SHA into
    `helm/clinicflow/values-release.yaml` and commits it as `Release <sha> [skip ci]`. Argo CD,
    running inside the cluster, sees the new commit and rolls the Deployments to the new images
@@ -176,26 +177,32 @@ base), so choosing current dependencies and base images was what made this pass.
 
 ## M7 — Terraform (AWS VPC + EKS)
 
-`terraform/` builds a VPC `10.30.0.0/16` across 2 AZs with **2 public subnets** (tagged
-`kubernetes.io/role/elb`, NAT) and **2 private subnets** (worker nodes, `internal-elb`), plus an
-**EKS 1.31** cluster with a managed node group (`t3.medium`, 2–4 nodes). Variables live in
-`variables.tf`, and `terraform.tfvars.example` shows them. No credentials are in the repo.
+`terraform/` builds everything in **ap-southeast-2 (Sydney)**:
+- a VPC `10.30.0.0/16` across 2 AZs, with **2 public subnets** (tagged `kubernetes.io/role/elb`,
+  NAT gateway) and **2 private subnets** (worker nodes, tagged `internal-elb`)
+- an **EKS 1.35** cluster with a managed node group: 3 × `t3.medium` on Amazon Linux 2023,
+  min 2 / max 4
+- the EKS add-ons CoreDNS, kube-proxy, VPC CNI and the **EBS CSI driver**. The EBS CSI driver
+  also creates the default gp3 StorageClass that the Postgres PVC needs, since EKS no longer
+  ships a default StorageClass.
+
+Variables live in `variables.tf`, and `terraform.tfvars.example` shows them. No credentials are in
+the repo.
 
 ```bash
 cd terraform
 cp terraform.tfvars.example terraform.tfvars
-terraform init && terraform plan
-terraform apply
-aws eks update-kubeconfig --region ap-south-1 --name clinicflow-eks
+terraform init && terraform plan -out=tfplan
+terraform apply tfplan                                            # ~12 min
+aws eks update-kubeconfig --region ap-southeast-2 --name clinicflow-eks
 terraform destroy          # when done - NAT gateway + nodes cost money
 ```
 
-![terraform plan](docs/screenshots/09-terraform-plan.png)
+`fmt` and `validate` pass. `plan` shows **59 to add**, `apply` added **59**, and `destroy`
+removed all 59. The full run, with the app deployed on EKS, is under
+[Running on AWS](#running-on-aws-eks-in-sydney) below.
 
-`fmt` and `validate` pass, and `plan` = **54 resources to add**. Because my AWS account denies
-EC2/EKS API calls (see "AWS deployment attempt" at the end), this plan was produced against a
-local AWS API emulator (LocalStack) through a temporary, uncommitted provider override.
-**Apply, the AWS Console screenshots and destroy were blocked by that account restriction.**
+![terraform apply](docs/screenshots/19-terraform-apply-aws.png)
 
 ## M8 — Kubernetes + Helm
 
@@ -293,60 +300,55 @@ any manual `helm` or `kubectl` command, and the rolling update keeps the app up 
 
 ---
 
-## AWS deployment attempt
+## Running on AWS (EKS in Sydney)
 
-Everything above ran for real. GitHub Actions and GHCR are real (public repo and public packages),
-and Kubernetes ran on a local **kind** cluster. The step I could not complete is applying the
-Terraform to AWS. This is what I did and what AWS returned.
+**Why Sydney.** My AWS account is part of an AWS Organizations setup whose service control
+policy (SCP) denies EC2, EKS, KMS and CloudWatch Logs in every region except one. The first
+attempts used `ap-south-1` (Mumbai), then `us-east-1`, `us-west-2` and `eu-west-1`. Every one
+failed with `... with an explicit deny in a service control policy`, even with
+`AdministratorAccess`, because an SCP deny overrides IAM. A read-only sweep of all 17 enabled
+regions (`ec2 describe-vpcs`, `eks list-clusters`, `kms list-keys`, `logs describe-log-groups`)
+showed that **ap-southeast-2 is the only region where all of them are allowed**, so that is now
+the default region. Two more fixes came from running for real:
+- EKS no longer offers 1.31, so the cluster is now 1.35.
+- Amazon Linux 2 node images don't exist for EKS 1.33 and later, so the node group uses AL2023.
 
-**1. Configured the AWS CLI with an IAM user that has full admin rights**
+**1. Infrastructure.** `terraform apply` created the VPC, the subnets, the NAT gateway, the EKS
+cluster and the node group (screenshot in M7). This is the result in the AWS Console:
 
-```text
-$ aws configure          # region ap-south-1
-$ aws sts get-caller-identity
-Account: 985937786755    Arn: arn:aws:iam::985937786755:user/rohan-cli
-$ aws iam list-attached-user-policies --user-name rohan-cli
-PolicyName: AdministratorAccess
-```
+![AWS console VPC](docs/screenshots/25-aws-console-vpc.png)
 
-**2. Every EC2 / EKS call was denied by an AWS Organizations policy, in every region**
+![AWS console subnets](docs/screenshots/26-aws-console-subnets.png)
 
-```text
-$ aws eks list-clusters --region ap-south-1
-An error occurred (AccessDeniedException) when calling the ListClusters operation:
-User: arn:aws:iam::985937786755:user/rohan-cli is not authorized to perform: eks:ListClusters
-... with an explicit deny in a service control policy:
-arn:aws:organizations::416503863320:policy/o-wsqvyrdc7r/service_control_policy/p-dt1toy28
+![AWS console EKS](docs/screenshots/27-aws-console-eks.png)
 
-$ aws ec2 describe-vpcs --region ap-south-1
-An error occurred (UnauthorizedOperation) when calling the DescribeVpcs operation:
-... not authorized to perform: ec2:DescribeVpcs with an explicit deny in a service control policy
-```
+![EKS worker nodes in EC2](docs/screenshots/28-aws-console-eks-nodes.png)
 
-The same denial came back for KMS and CloudWatch Logs (both needed by the EKS module) and in
-`us-east-1`, `us-west-2` and `eu-west-1` as well. An explicit deny in a service control policy
-overrides IAM permissions, so `AdministratorAccess` doesn't help. Because of this,
-`terraform apply` cannot create the VPC or the EKS cluster: its very first AWS calls are denied.
+**2. Application.** `scripts/cluster-up.sh` is the same script I use on kind. It detects EKS and
+installs the AWS flavour of ingress-nginx, which gets an AWS load balancer. It also installs
+metrics-server, kube-prometheus-stack and Argo CD. Argo CD then pulled `helm/clinicflow` from
+GitHub `main` and deployed the image SHA that the CI release job had just committed. Postgres
+got its volume from EBS (`ebs-csi-default-sc`).
 
-**3. What I tried to remove the block**
+![EKS kubectl](docs/screenshots/20-eks-kubectl.png)
 
-- Upgraded the account from the Free plan to the **Paid plan** (`aws freetier get-account-plan-state` → `PAID / ACTIVE`). The deny stayed.
-- Created **new access keys** and re-configured the CLI. Same result, because the policy applies to the whole account.
-- The policy belongs to the AWS-managed organization of the new "Projects" account experience. Removing it requires **"Activate advanced features"** in the console, which failed every time with *"Your previous activation attempt failed. Please try again."*
-- Re-checked over more than a week. The deny never lifted.
+The app through the AWS load balancer. The header shows the running build:
 
-Screenshots of these errors are kept with my submission.
+![app on EKS](docs/screenshots/21-eks-app.png)
 
-**What is ready.** The Terraform code is complete. `fmt`, `validate` and `plan` (54 resources:
-VPC, 2 public + 2 private subnets, NAT, EKS cluster, managed node group, IAM) are verified, see
-M7 above. On an account without this restriction, the remaining steps are:
+![Argo CD on EKS](docs/screenshots/22-eks-argocd.png)
 
-```bash
-cd terraform && terraform apply                                   # ~15 min
-aws eks update-kubeconfig --region ap-south-1 --name clinicflow-eks
-cd .. && scripts/cluster-up.sh                                    # same script as on kind (uses the AWS ingress provider)
-cd terraform && terraform destroy
-```
+![Prometheus targets on EKS](docs/screenshots/23-eks-prometheus-targets.png)
 
-Once Argo CD runs on EKS, every push to `main` deploys there by itself through the release job.
-No cluster secret is needed in GitHub.
+![Grafana on EKS](docs/screenshots/24-eks-grafana.png)
+
+**3. Teardown.** First I deleted what Kubernetes had created in AWS outside Terraform: the
+Argo CD app, the Postgres PVC (which deletes its EBS volume) and the ingress Service (which
+deletes the load balancer). Left in place, they would block deleting the VPC and keep costing
+money. Then `terraform destroy` removed all 59 resources, and a final check found nothing
+billable left in the region.
+
+![terraform destroy](docs/screenshots/29-terraform-destroy.png)
+
+The whole run (about an hour with the cluster up) cost under US$1: EKS control plane, 3 small
+nodes, NAT gateway and the load balancer.

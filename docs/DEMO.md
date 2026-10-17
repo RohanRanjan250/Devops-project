@@ -46,7 +46,7 @@ git pull                             # CI pushes "Release <sha>" commits to main
 | 11 | `kubectl get pods,svc,ingress -n clinicflow` and the Argo CD resource tree | 2+ replicas each, ClusterIP Services, `/` → frontend, `/api` → backend. `helm list` is empty here, and that's expected: Argo CD renders the chart itself (`helm template`) and applies the result, so no Helm release object exists. The manual `helm upgrade --install` path is in README M8 (screenshot 10). |
 | 12 | HPA: `URL=http://clinicflow.local:8089 scripts/load-test.sh 8 120`, then `kubectl get hpa -n clinicflow -w` | CPU above 60% → 2 → 4 → 6 replicas. |
 | 13 | Prometheus targets (backend pods `UP`), then the Grafana "ClinicFlow" dashboard | Request rate, p95 latency, errors, bookings per specialty. |
-| 14 | `terraform/` code + `docs/screenshots/09-terraform-plan.png` | VPC with 2 public + 2 private subnets, EKS, managed node group, 54 resources. Explain the AWS org policy block (README end). |
+| 14 | `terraform/` code + the AWS screenshots (README "Running on AWS") | VPC with 2 public + 2 private subnets, EKS 1.35, managed node group, 59 resources. Why Sydney: the org SCP allows only ap-southeast-2. |
 | 15 | Failure: `kubectl apply -f troubleshooting/broken-service.yaml`, then `kubectl get endpoints`, `get pods --show-labels`, fix it | No matching labels → no endpoints → no traffic. |
 
 Extra GitOps points to show if there's time:
