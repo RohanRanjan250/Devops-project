@@ -1,5 +1,6 @@
 # ---- build stage: Node toolchain only lives here ----
-FROM node:22-alpine AS build
+# runs on the builder's own platform: the output is static files, the same for every architecture
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
